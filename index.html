@@ -1,0 +1,766 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Smart Supplies Manager (Cloud)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0/css/all.min.css" rel="stylesheet">
+    <style>
+        body { font-family: 'Helvetica Neue', Arial, 'Hiragino Kaku Gothic ProN', 'Hiragino Sans', Meiryo, sans-serif; }
+        /* カスタムスクロールバー */
+        ::-webkit-scrollbar { width: 8px; height: 8px; }
+        ::-webkit-scrollbar-thumb { background: #cbd5e1; border-radius: 4px; }
+        ::-webkit-scrollbar-track { background: #f1f5f9; }
+        
+        .category-chip.active {
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+            transform: translateY(-1px);
+        }
+        .animate-fade-in { animation: fadeIn 0.3s ease-out; }
+        @keyframes fadeIn { from { opacity: 0; transform: translateY(10px); } to { opacity: 1; transform: translateY(0); } }
+        
+        /* 通信中のインジケーター */
+        #sync-indicator {
+            transition: opacity 0.3s;
+        }
+        .syncing { opacity: 1; }
+        .synced { opacity: 0; }
+    </style>
+</head>
+<body class="bg-slate-50 text-slate-800 pb-20">
+
+    <!-- ヘッダー -->
+    <header class="bg-indigo-600 text-white p-4 shadow-lg sticky top-0 z-50">
+        <div class="max-w-4xl mx-auto flex justify-between items-center">
+            <h1 class="text-xl font-bold flex items-center gap-2">
+                <i class="fas fa-cloud"></i> SSM Cloud
+            </h1>
+            <div class="flex gap-3 items-center">
+                <!-- 同期インジケーター -->
+                <div id="sync-indicator" class="text-xs bg-indigo-700 px-2 py-1 rounded-full flex items-center gap-1 synced">
+                    <i class="fas fa-sync fa-spin"></i> <span id="sync-text">同期中...</span>
+                </div>
+                <button onclick="openSettingsModal()" class="text-sm bg-indigo-500 hover:bg-indigo-400 px-3 py-1 rounded transition">
+                    <i class="fas fa-cog"></i> 設定
+                </button>
+            </div>
+        </div>
+    </header>
+
+    <div class="max-w-4xl mx-auto p-4 space-y-6">
+
+        <!-- アラートセンター -->
+        <div id="alertSection" class="hidden space-y-2">
+            <!-- JSでアラートを注入 -->
+        </div>
+
+        <!-- コントロールパネル -->
+        <div class="bg-white p-4 rounded-xl shadow-sm border border-slate-200">
+            <!-- カテゴリフィルター -->
+            <div class="mb-4">
+                <label class="text-xs font-bold text-slate-400 uppercase tracking-wider block mb-2">カテゴリ</label>
+                <div id="categoryFilters" class="flex flex-wrap gap-2">
+                    <!-- JSで生成 -->
+                </div>
+            </div>
+
+            <!-- ソート・追加ボタン -->
+            <div class="flex flex-col sm:flex-row justify-between items-center gap-4 border-t border-slate-100 pt-4">
+                <div class="flex gap-2 items-center w-full sm:w-auto text-sm">
+                    <span class="text-slate-500 whitespace-nowrap"><i class="fas fa-sort"></i> 並替:</span>
+                    <select id="sortPrimary" class="bg-slate-100 border-none rounded px-2 py-1 text-slate-700 focus:ring-2 focus:ring-indigo-300">
+                        <option value="none">指定なし</option>
+                        <option value="expiry">期限が近い順</option>
+                        <option value="stock">在庫が少ない順</option>
+                    </select>
+                </div>
+                <button onclick="openItemModal()" class="w-full sm:w-auto bg-indigo-600 hover:bg-indigo-700 text-white px-6 py-2 rounded-lg font-bold shadow-md transition transform hover:scale-105 flex items-center justify-center gap-2">
+                    <i class="fas fa-plus"></i> 在庫を追加
+                </button>
+            </div>
+        </div>
+
+        <!-- 在庫リスト -->
+        <div id="inventoryList" class="grid grid-cols-1 md:grid-cols-2 gap-4">
+            <div class="col-span-1 md:col-span-2 text-center py-20 text-slate-400">
+                <i class="fas fa-spinner fa-spin text-3xl mb-2"></i><br>
+                データを読み込んでいます...
+            </div>
+        </div>
+    </div>
+
+    <!-- アイテム追加・編集モーダル -->
+    <div id="itemModal" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center p-4 backdrop-blur-sm overflow-y-auto">
+        <div class="bg-white rounded-2xl w-full max-w-lg shadow-2xl overflow-hidden my-8">
+            <div class="bg-indigo-600 p-4 flex justify-between items-center text-white">
+                <h2 id="modalTitle" class="font-bold text-lg">在庫登録</h2>
+                <button onclick="closeItemModal()" class="hover:text-indigo-200"><i class="fas fa-times text-xl"></i></button>
+            </div>
+            <div class="p-6 space-y-4 max-h-[80vh] overflow-y-auto">
+                <input type="hidden" id="itemId">
+                
+                <!-- 基本情報 -->
+                <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">商品名 <span class="text-red-500">*</span></label>
+                        <input type="text" id="itemName" list="nameSuggestions" class="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="例: 牛乳">
+                        <datalist id="nameSuggestions"></datalist>
+                    </div>
+                    <div>
+                        <label class="block text-sm font-medium text-slate-700 mb-1">カテゴリ <span class="text-red-500">*</span></label>
+                        <select id="itemCategory" class="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-indigo-500 outline-none"></select>
+                    </div>
+                </div>
+
+                <div class="grid grid-cols-3 gap-4">
+                    <div class="col-span-1">
+                        <label class="block text-sm font-medium text-slate-700 mb-1">個数 <span class="text-red-500">*</span></label>
+                        <input type="number" id="itemQuantity" min="0" step="0.25" value="1" class="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                    <div class="col-span-2">
+                        <label class="block text-sm font-medium text-slate-700 mb-1">消費期限</label>
+                        <input type="date" id="itemExpiry" class="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-indigo-500 outline-none">
+                    </div>
+                </div>
+
+                <div>
+                    <label class="block text-sm font-medium text-slate-700 mb-1">開封日 (任意)</label>
+                    <input type="date" id="itemOpenDate" class="w-full p-2 border border-slate-300 rounded focus:ring-2 focus:ring-indigo-500 outline-none">
+                </div>
+
+                <!-- 詳細設定アコーディオン -->
+                <details class="group bg-slate-50 p-3 rounded-lg border border-slate-200">
+                    <summary class="flex justify-between items-center font-medium cursor-pointer list-none text-indigo-600 text-sm">
+                        <span><i class="fas fa-sliders-h mr-2"></i>通知・動作設定</span>
+                        <span class="transition group-open:rotate-180"><i class="fas fa-chevron-down"></i></span>
+                    </summary>
+                    <div class="text-slate-600 mt-4 space-y-4 text-sm">
+                        
+                        <!-- 在庫切れ時の動作 -->
+                        <div>
+                            <label class="block font-medium mb-1">在庫が0になった時</label>
+                            <div class="flex gap-4">
+                                <label class="flex items-center"><input type="radio" name="zeroAction" value="keep" checked class="mr-2 text-indigo-600"> リストに残す(通知)</label>
+                                <label class="flex items-center"><input type="radio" name="zeroAction" value="delete" class="mr-2 text-indigo-600"> 削除する</label>
+                            </div>
+                        </div>
+
+                        <!-- 在庫僅少アラート -->
+                        <div class="border-t border-slate-200 pt-3">
+                            <label class="flex items-center mb-2 font-medium cursor-pointer">
+                                <input type="checkbox" id="lowStockNotify" class="mr-2 rounded text-indigo-600 focus:ring-indigo-500">
+                                在庫が減ったら通知する
+                            </label>
+                            <div id="lowStockConfig" class="pl-6 hidden">
+                                <div class="flex items-center gap-2">
+                                    <span class="text-xs">残り</span>
+                                    <input type="number" id="lowStockThreshold" value="1" min="0.25" step="0.25" class="w-20 p-1 border rounded text-center">
+                                    <span class="text-xs">個以下で通知</span>
+                                </div>
+                            </div>
+                        </div>
+
+                        <!-- 交換時期アラート -->
+                        <div class="border-t border-slate-200 pt-3">
+                            <label class="flex items-center mb-2 font-medium cursor-pointer">
+                                <input type="checkbox" id="replacementNotify" class="mr-2 rounded text-indigo-600 focus:ring-indigo-500">
+                                開封後に交換時期を通知
+                            </label>
+                            <div id="replacementConfig" class="pl-6 hidden space-y-2">
+                                <div class="flex items-center gap-2">
+                                    <input type="number" id="replacementValue" value="1" min="1" class="w-16 p-1 border rounded text-center">
+                                    <select id="replacementUnit" class="p-1 border rounded bg-white">
+                                        <option value="days">日後</option>
+                                        <option value="weeks">週間後</option>
+                                        <option value="months">ヶ月後</option>
+                                    </select>
+                                    <span class="text-xs">に通知</span>
+                                </div>
+                                <p class="text-xs text-slate-400">※ 日:5日前, 週:1週間前, 月:1ヶ月前にアラート表示</p>
+                            </div>
+                        </div>
+                    </div>
+                </details>
+
+                <button onclick="saveItem()" class="w-full bg-indigo-600 hover:bg-indigo-700 text-white font-bold py-3 rounded-lg shadow-md transition">
+                    保存する
+                </button>
+            </div>
+        </div>
+    </div>
+
+    <!-- 設定モーダル（カテゴリ管理） -->
+    <div id="settingsModal" class="fixed inset-0 bg-black/50 z-50 hidden flex items-center justify-center p-4 backdrop-blur-sm">
+        <div class="bg-white rounded-2xl w-full max-w-md shadow-2xl overflow-hidden max-h-[90vh] flex flex-col">
+            <div class="bg-slate-800 p-4 text-white flex justify-between items-center shrink-0">
+                <h2 class="font-bold">設定</h2>
+                <button onclick="closeSettingsModal()" class="hover:text-slate-300"><i class="fas fa-times"></i></button>
+            </div>
+            <div class="p-4 overflow-y-auto">
+                <!-- カテゴリ管理セクション -->
+                <h3 class="font-bold text-sm text-slate-700 mb-2 border-b pb-1">カテゴリ管理</h3>
+                <div class="flex gap-2 mb-4">
+                    <input type="text" id="newCategoryName" class="flex-1 p-2 border rounded focus:ring-2 focus:ring-slate-500 outline-none" placeholder="新しいカテゴリ名">
+                    <button onclick="addCategory()" class="bg-slate-700 hover:bg-slate-600 text-white px-4 rounded transition">追加</button>
+                </div>
+                <div class="max-h-40 overflow-y-auto mb-6">
+                    <ul id="categoryListSettings" class="space-y-2">
+                        <!-- JSでリスト生成 -->
+                    </ul>
+                    <p class="text-xs text-slate-400 mt-2 text-right">※最大50個まで</p>
+                </div>
+
+                <!-- データ移行セクション（追加） -->
+                <h3 class="font-bold text-sm text-slate-700 mb-2 border-b pb-1">旧データの引き継ぎ</h3>
+                <div class="bg-slate-50 p-3 rounded text-sm mb-4">
+                    <p class="text-xs text-slate-500 mb-2">以前のアプリで発行した「復活の呪文」を貼り付けると、データをクラウドに移行できます。（現在のデータは上書きされます）</p>
+                    <textarea id="importString" class="w-full p-2 border rounded text-xs font-mono h-20 mb-2 focus:ring-2 focus:ring-indigo-500 outline-none" placeholder="ここに呪文を貼り付け..."></textarea>
+                    <button onclick="importOldData()" class="w-full bg-slate-500 hover:bg-slate-600 text-white py-2 rounded font-bold transition text-xs">
+                        データをインポートして上書き
+                    </button>
+                </div>
+
+                <div class="mt-4 pt-4 border-t text-xs text-slate-400 text-center">
+                    <p><i class="fas fa-check-circle text-green-500"></i> クラウド同期が有効です</p>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Firebase SDK (ES Module) -->
+    <script type="module">
+        import { initializeApp } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-app.js";
+        import { getFirestore, collection, doc, setDoc, onSnapshot } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-firestore.js";
+        import { getAuth, signInAnonymously } from "https://www.gstatic.com/firebasejs/11.6.1/firebase-auth.js";
+
+        // 提供されたFirebase設定
+        const firebaseConfig = {
+            apiKey: "AIzaSyADr53M4wkEQLbjSo1THxTv4H3Dq4tzmi4",
+            authDomain: "smart-supplies-manager.firebaseapp.com",
+            projectId: "smart-supplies-manager",
+            storageBucket: "smart-supplies-manager.firebasestorage.app",
+            messagingSenderId: "407999589352",
+            appId: "1:407999589352:web:e71602432ad90b2fc2d25d"
+        };
+
+        // Initialize Firebase
+        const app = initializeApp(firebaseConfig);
+        const db = getFirestore(app);
+        const auth = getAuth(app);
+
+        // --- データ構造とグローバル変数 ---
+        const DEFAULT_CATEGORIES = ['食材', '日常品', '調味料'];
+        
+        // Firestoreのパス設定
+        // Canvasのルールに従い /artifacts/{appId}/public/data/{collectionName} を使用
+        // ここではappIdを固定の識別子とし、共有を実現する
+        const SHARED_APP_ID = "family_shared_v1"; 
+        const COLLECTION_NAME = "inventory_data";
+        const DOC_ID = "main_list";
+
+        // グローバル変数をwindowオブジェクトに紐づけ（moduleスコープからの脱出）
+        window.appData = {
+            categories: [...DEFAULT_CATEGORIES],
+            items: []
+        };
+        window.currentFilter = 'all';
+
+        // カテゴリごとの色定義
+        const CATEGORY_COLORS = {
+            '食材': 'bg-blue-100 text-blue-800 border-blue-200',
+            '日常品': 'bg-purple-100 text-purple-800 border-purple-200',
+            '調味料': 'bg-amber-100 text-amber-800 border-amber-200'
+        };
+        const DEFAULT_COLOR = 'bg-slate-100 text-slate-800 border-slate-200';
+
+        // --- 同期・初期化処理 ---
+        
+        async function initApp() {
+            // 同期インジケーター表示
+            setSyncStatus(true, "接続中...");
+
+            // 匿名認証
+            // 修正: 匿名認証が有効でなくても（auth/configuration-not-foundエラーが出ても）、
+            // Firestoreのルールがテストモード(if true)であれば動作するため、
+            // エラーをキャッチしても処理を中断せず続行するように変更しました。
+            try {
+                await signInAnonymously(auth);
+                console.log("Signed in anonymously");
+            } catch (error) {
+                console.warn("Auth Note: 匿名認証が未設定のためスキップします。セキュリティルールが許可していれば動作します。", error);
+                // エラー表示やreturnを削除し、続行させる
+            }
+
+            // リアルタイムリスナーのセットアップ
+            const docRef = doc(db, 'artifacts', SHARED_APP_ID, 'public', 'data', COLLECTION_NAME, DOC_ID);
+
+            onSnapshot(docRef, (docSnap) => {
+                setSyncStatus(true, "同期中...");
+                
+                if (docSnap.exists()) {
+                    // データが存在する場合は反映
+                    const data = docSnap.data();
+                    // データ構造の補完（古いデータ形式への対応など）
+                    window.appData.categories = data.categories || [...DEFAULT_CATEGORIES];
+                    window.appData.items = data.items || [];
+                    
+                    console.log("Data sync received", window.appData);
+                } else {
+                    // データが存在しない場合（初回）は作成
+                    console.log("No data found, creating default.");
+                    saveDataToCloud(); 
+                }
+
+                // 画面更新
+                renderCategories();
+                renderItems();
+                updateFormVisibility();
+                
+                // 少し遅らせてインジケーターを消す（視認性のため）
+                setTimeout(() => setSyncStatus(false), 500);
+
+            }, (error) => {
+                console.error("Sync Error", error);
+                setSyncStatus(true, "通信エラー");
+            });
+
+            // イベントリスナー設定
+            document.getElementById('sortPrimary').addEventListener('change', renderItems);
+            document.getElementById('lowStockNotify').addEventListener('change', updateFormVisibility);
+            document.getElementById('replacementNotify').addEventListener('change', updateFormVisibility);
+        }
+
+        // データをクラウドへ保存
+        window.saveDataToCloud = async function() {
+            setSyncStatus(true, "保存中...");
+            try {
+                const docRef = doc(db, 'artifacts', SHARED_APP_ID, 'public', 'data', COLLECTION_NAME, DOC_ID);
+                await setDoc(docRef, window.appData);
+                // 成功時はonSnapshotが反応してインジケーターが消えるのでここでは何もしない
+            } catch (error) {
+                console.error("Save Error", error);
+                setSyncStatus(true, "保存失敗");
+                alert("データの保存に失敗しました。通信環境を確認してください。");
+            }
+        };
+
+        // --- UIロジック ---
+
+        function setSyncStatus(isSyncing, text = "") {
+            const indicator = document.getElementById('sync-indicator');
+            const textSpan = document.getElementById('sync-text');
+            textSpan.innerText = text;
+            if (isSyncing) {
+                indicator.classList.remove('synced');
+                indicator.classList.add('syncing');
+            } else {
+                indicator.classList.remove('syncing');
+                indicator.classList.add('synced');
+            }
+        }
+
+        window.getCategoryColorClass = function(cat) {
+            return CATEGORY_COLORS[cat] || DEFAULT_COLOR;
+        }
+
+        window.getAlerts = function(item) {
+            const alerts = [];
+            const today = new Date();
+            today.setHours(0, 0, 0, 0);
+
+            if (item.quantity === 0 && item.zeroAction === 'keep') {
+                alerts.push({ type: 'danger', msg: '在庫切れ' });
+            }
+            if (item.lowStockNotify && item.quantity > 0 && item.quantity <= item.lowStockThreshold) {
+                alerts.push({ type: 'warning', msg: '残りわずか' });
+            }
+            if (item.expiryDate) {
+                const expiry = new Date(item.expiryDate);
+                const diffTime = expiry - today;
+                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24)); 
+                if (diffDays < 0) {
+                    alerts.push({ type: 'danger', msg: '期限切れ' });
+                } else if (diffDays <= 3) {
+                    alerts.push({ type: 'warning', msg: `期限あと${diffDays}日` });
+                }
+            }
+            if (item.replacementNotify && item.openDate) {
+                const openDate = new Date(item.openDate);
+                let targetDate = new Date(openDate);
+                let alertThresholdDays = 0;
+
+                if (item.replacementUnit === 'days') {
+                    targetDate.setDate(openDate.getDate() + parseInt(item.replacementValue));
+                    alertThresholdDays = 5;
+                } else if (item.replacementUnit === 'weeks') {
+                    targetDate.setDate(openDate.getDate() + (parseInt(item.replacementValue) * 7));
+                    alertThresholdDays = 7;
+                } else if (item.replacementUnit === 'months') {
+                    targetDate.setMonth(openDate.getMonth() + parseInt(item.replacementValue));
+                    alertThresholdDays = 30; 
+                }
+
+                const diffTime = targetDate - today;
+                const diffDays = Math.ceil(diffTime / (1000 * 60 * 60 * 24));
+
+                if (diffDays <= alertThresholdDays) {
+                    const msg = diffDays < 0 ? '交換推奨(経過)' : 'もうすぐ交換';
+                    alerts.push({ type: 'info', msg: msg });
+                }
+            }
+            return alerts;
+        }
+
+        window.renderCategories = function() {
+            const container = document.getElementById('categoryFilters');
+            const select = document.getElementById('itemCategory');
+            const listSettings = document.getElementById('categoryListSettings');
+
+            let filterHtml = `<button onclick="setFilter('all')" class="category-chip px-4 py-1.5 rounded-full text-sm font-bold transition border ${window.currentFilter === 'all' ? 'bg-slate-800 text-white border-slate-800 active' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-50'}">すべて</button>`;
+            let selectHtml = `<option value="" disabled selected>選択してください</option>`;
+            let settingsHtml = '';
+
+            window.appData.categories.forEach(cat => {
+                const isActive = window.currentFilter === cat;
+                const activeClass = isActive ? 'ring-2 ring-indigo-500 ring-offset-1' : '';
+                const colorClass = window.getCategoryColorClass(cat);
+                
+                filterHtml += `<button onclick="setFilter('${cat}')" class="category-chip px-3 py-1.5 rounded-full text-sm font-medium transition border ${activeClass} ${colorClass} bg-opacity-50 hover:bg-opacity-100">${cat}</button>`;
+                selectHtml += `<option value="${cat}">${cat}</option>`;
+                settingsHtml += `
+                    <li class="flex justify-between items-center bg-slate-50 p-2 rounded border">
+                        <span>${cat}</span>
+                        ${DEFAULT_CATEGORIES.includes(cat) ? '<span class="text-xs text-slate-400">固定</span>' : `<button onclick="deleteCategory('${cat}')" class="text-red-500 hover:text-red-700"><i class="fas fa-trash"></i></button>`}
+                    </li>
+                `;
+            });
+
+            container.innerHTML = filterHtml;
+            select.innerHTML = selectHtml;
+            listSettings.innerHTML = settingsHtml;
+        }
+
+        window.setFilter = function(cat) {
+            window.currentFilter = cat;
+            renderCategories();
+            renderItems();
+        }
+
+        window.renderItems = function() {
+            const listContainer = document.getElementById('inventoryList');
+            const alertContainer = document.getElementById('alertSection');
+            const sortMode = document.getElementById('sortPrimary').value;
+
+            let filtered = window.appData.items.filter(item => window.currentFilter === 'all' || item.category === window.currentFilter);
+
+            filtered.sort((a, b) => {
+                if (sortMode === 'expiry') {
+                    const dateA = a.expiryDate ? new Date(a.expiryDate).getTime() : 9999999999999;
+                    const dateB = b.expiryDate ? new Date(b.expiryDate).getTime() : 9999999999999;
+                    if (dateA !== dateB) return dateA - dateB;
+                }
+                if (sortMode === 'stock') {
+                    if (a.quantity !== b.quantity) return a.quantity - b.quantity;
+                }
+                return 0;
+            });
+            if (sortMode === 'expiry') {
+                 filtered.sort((a, b) => {
+                    const dateA = a.expiryDate ? new Date(a.expiryDate).getTime() : 9999999999999;
+                    const dateB = b.expiryDate ? new Date(b.expiryDate).getTime() : 9999999999999;
+                    if (dateA !== dateB) return dateA - dateB;
+                    return a.quantity - b.quantity; 
+                });
+            }
+
+            listContainer.innerHTML = '';
+            alertContainer.innerHTML = '';
+            alertContainer.classList.add('hidden');
+
+            const allAlerts = [];
+
+            if (filtered.length === 0) {
+                listContainer.innerHTML = `<div class="col-span-1 md:col-span-2 text-center py-10 text-slate-400">アイテムがありません</div>`;
+                return;
+            }
+
+            filtered.forEach(item => {
+                const alerts = getAlerts(item);
+                if (alerts.length > 0) {
+                    alerts.forEach(a => {
+                        allAlerts.push({ item: item, ...a });
+                    });
+                }
+                const colorClass = getCategoryColorClass(item.category);
+                const card = document.createElement('div');
+                card.className = "bg-white rounded-xl shadow border border-slate-100 p-4 animate-fade-in relative overflow-hidden group";
+                
+                let badges = '';
+                alerts.forEach(a => {
+                    let badgeColor = 'bg-gray-500';
+                    if (a.type === 'danger') badgeColor = 'bg-red-500';
+                    if (a.type === 'warning') badgeColor = 'bg-amber-500';
+                    if (a.type === 'info') badgeColor = 'bg-sky-500';
+                    badges += `<span class="${badgeColor} text-white text-[10px] px-2 py-0.5 rounded-full mr-1">${a.msg}</span>`;
+                });
+
+                card.innerHTML = `
+                    <div class="flex justify-between items-start mb-2">
+                        <div>
+                            <span class="inline-block text-xs px-2 py-0.5 rounded border mb-1 ${colorClass}">${item.category}</span>
+                            <h3 class="font-bold text-lg text-slate-800 leading-tight">${item.name}</h3>
+                            <div class="flex flex-wrap mt-1">${badges}</div>
+                        </div>
+                        <button onclick="editItem('${item.id}')" class="text-slate-300 hover:text-indigo-500 p-1"><i class="fas fa-edit"></i></button>
+                    </div>
+                    
+                    <div class="text-sm text-slate-500 space-y-1 mb-4">
+                        <div class="flex items-center gap-2">
+                            <i class="far fa-clock w-4 text-center"></i> 期限: ${item.expiryDate ? item.expiryDate : '--'}
+                        </div>
+                        ${item.openDate ? `<div class="flex items-center gap-2"><i class="far fa-folder-open w-4 text-center"></i> 開封: ${item.openDate}</div>` : ''}
+                    </div>
+
+                    <div class="mt-auto bg-slate-50 p-3 rounded-lg">
+                        <div class="flex justify-between items-baseline mb-2">
+                            <span class="text-xs font-bold text-slate-400">在庫数</span>
+                            <span class="text-2xl font-bold ${item.quantity === 0 ? 'text-red-500' : 'text-slate-700'}">${item.quantity}</span>
+                        </div>
+                        <div class="grid grid-cols-3 gap-1">
+                            <button onclick="updateStock('${item.id}', -1)" class="bg-white border border-slate-200 rounded py-2 text-indigo-600 hover:bg-red-50 hover:text-red-600 font-bold text-sm shadow-sm transition active:scale-95">-1</button>
+                            <button onclick="updateStock('${item.id}', -0.25)" class="bg-white border border-slate-200 rounded py-2 text-indigo-600 hover:bg-red-50 hover:text-red-600 font-bold text-xs shadow-sm transition active:scale-95">-0.25</button>
+                            <button onclick="updateStock('${item.id}', 1)" class="bg-white border border-slate-200 rounded py-2 text-indigo-600 hover:bg-indigo-50 font-bold text-sm shadow-sm transition active:scale-95">+1</button>
+                        </div>
+                    </div>
+                `;
+                listContainer.appendChild(card);
+            });
+
+            if (allAlerts.length > 0) {
+                alertContainer.classList.remove('hidden');
+                alertContainer.innerHTML = `
+                    <div class="bg-red-50 border-l-4 border-red-500 p-3 rounded shadow-sm">
+                        <h4 class="font-bold text-red-700 text-sm mb-1"><i class="fas fa-exclamation-triangle"></i> お知らせ (${allAlerts.length}件)</h4>
+                        <ul class="text-sm text-red-600 list-disc list-inside max-h-24 overflow-y-auto">
+                            ${allAlerts.map(a => `<li><b>${a.item.name}</b>: ${a.msg}</li>`).join('')}
+                        </ul>
+                    </div>
+                `;
+            }
+        }
+
+        window.openItemModal = function(itemId = null) {
+            const modal = document.getElementById('itemModal');
+            const title = document.getElementById('modalTitle');
+            
+            document.getElementById('itemId').value = '';
+            document.getElementById('itemName').value = '';
+            document.getElementById('itemCategory').value = '';
+            document.getElementById('itemQuantity').value = 1;
+            document.getElementById('itemExpiry').value = '';
+            document.getElementById('itemOpenDate').value = '';
+            document.querySelector('input[name="zeroAction"][value="keep"]').checked = true;
+            document.getElementById('lowStockNotify').checked = false;
+            document.getElementById('lowStockThreshold').value = 1;
+            document.getElementById('replacementNotify').checked = false;
+            document.getElementById('replacementValue').value = 1;
+            document.getElementById('replacementUnit').value = 'days';
+
+            const uniqueNames = [...new Set(window.appData.items.map(i => i.name))];
+            const datalist = document.getElementById('nameSuggestions');
+            datalist.innerHTML = uniqueNames.map(n => `<option value="${n}">`).join('');
+
+            if (itemId) {
+                const item = window.appData.items.find(i => i.id === itemId);
+                if (item) {
+                    title.innerText = '在庫編集';
+                    document.getElementById('itemId').value = item.id;
+                    document.getElementById('itemName').value = item.name;
+                    document.getElementById('itemCategory').value = item.category;
+                    document.getElementById('itemQuantity').value = item.quantity;
+                    document.getElementById('itemExpiry').value = item.expiryDate || '';
+                    document.getElementById('itemOpenDate').value = item.openDate || '';
+                    document.querySelector(`input[name="zeroAction"][value="${item.zeroAction}"]`).checked = true;
+                    document.getElementById('lowStockNotify').checked = item.lowStockNotify;
+                    document.getElementById('lowStockThreshold').value = item.lowStockThreshold;
+                    document.getElementById('replacementNotify').checked = item.replacementNotify;
+                    document.getElementById('replacementValue').value = item.replacementValue;
+                    document.getElementById('replacementUnit').value = item.replacementUnit;
+                }
+            } else {
+                title.innerText = '在庫登録';
+            }
+            
+            updateFormVisibility();
+            modal.classList.remove('hidden');
+        }
+
+        window.closeItemModal = function() {
+            document.getElementById('itemModal').classList.add('hidden');
+        }
+
+        window.updateFormVisibility = function() {
+            const lowStock = document.getElementById('lowStockNotify').checked;
+            document.getElementById('lowStockConfig').style.display = lowStock ? 'block' : 'none';
+
+            const replace = document.getElementById('replacementNotify').checked;
+            document.getElementById('replacementConfig').style.display = replace ? 'block' : 'none';
+        }
+
+        window.saveItem = function() {
+            const id = document.getElementById('itemId').value;
+            const name = document.getElementById('itemName').value.trim();
+            const category = document.getElementById('itemCategory').value;
+            const quantity = parseFloat(document.getElementById('itemQuantity').value);
+            const expiryDate = document.getElementById('itemExpiry').value || null;
+            
+            if (!name || !category) {
+                alert('商品名とカテゴリは必須です');
+                return;
+            }
+
+            const isEdit = !!id;
+            let checkDuplicates = true;
+            if (isEdit) {
+                const original = window.appData.items.find(i => i.id === id);
+                if (original && original.name === name && original.category === category) {
+                    checkDuplicates = false; 
+                }
+            }
+
+            if (checkDuplicates) {
+                const duplicate = window.appData.items.find(i => i.name === name && i.id !== id);
+                if (duplicate && duplicate.category !== category) {
+                    if (!confirm(`既に別のカテゴリ「${duplicate.category}」に「${name}」が登録されています。\n重複登録してもよろしいですか？`)) {
+                        return;
+                    }
+                }
+            }
+
+            const itemData = {
+                id: id || crypto.randomUUID(),
+                name: name,
+                category: category,
+                quantity: quantity,
+                expiryDate: expiryDate,
+                openDate: document.getElementById('itemOpenDate').value || null,
+                zeroAction: document.querySelector('input[name="zeroAction"]:checked').value,
+                lowStockNotify: document.getElementById('lowStockNotify').checked,
+                lowStockThreshold: parseFloat(document.getElementById('lowStockThreshold').value),
+                replacementNotify: document.getElementById('replacementNotify').checked,
+                replacementValue: parseInt(document.getElementById('replacementValue').value),
+                replacementUnit: document.getElementById('replacementUnit').value
+            };
+
+            if (isEdit) {
+                const index = window.appData.items.findIndex(i => i.id === id);
+                window.appData.items[index] = itemData;
+            } else {
+                window.appData.items.push(itemData);
+            }
+
+            saveDataToCloud();
+            closeItemModal();
+            if (!isEdit && window.currentFilter !== 'all' && window.currentFilter !== category) {
+                setFilter(category);
+            }
+        }
+
+        window.editItem = function(id) {
+            openItemModal(id);
+        }
+
+        window.updateStock = function(id, change) {
+            const item = window.appData.items.find(i => i.id === id);
+            if (!item) return;
+
+            let newQuantity = (item.quantity * 100 + change * 100) / 100;
+            if (newQuantity < 0) return;
+
+            if (newQuantity === 0) {
+                if (change < 0) { 
+                    if (item.zeroAction === 'delete') {
+                        if (confirm(`「${item.name}」をリストから削除しますか？`)) {
+                            window.appData.items = window.appData.items.filter(i => i.id !== id);
+                            saveDataToCloud();
+                            return;
+                        }
+                    }
+                }
+            }
+            
+            item.quantity = newQuantity;
+            saveDataToCloud();
+        }
+
+        window.openSettingsModal = function() {
+            document.getElementById('settingsModal').classList.remove('hidden');
+        }
+        window.closeSettingsModal = function() {
+            document.getElementById('settingsModal').classList.add('hidden');
+        }
+
+        window.addCategory = function() {
+            const input = document.getElementById('newCategoryName');
+            const val = input.value.trim();
+            if (!val) return;
+            if (window.appData.categories.includes(val)) {
+                alert('既に存在します');
+                return;
+            }
+            if (window.appData.categories.length >= 50) {
+                alert('カテゴリは最大50個までです');
+                return;
+            }
+
+            window.appData.categories.push(val);
+            input.value = '';
+            saveDataToCloud();
+            renderCategories();
+        }
+
+        window.deleteCategory = function(cat) {
+            if (confirm(`カテゴリ「${cat}」を削除しますか？`)) {
+                window.appData.categories = window.appData.categories.filter(c => c !== cat);
+                saveDataToCloud();
+                renderCategories();
+            }
+        }
+
+        // 旧データインポート機能
+        window.importOldData = function() {
+            const val = document.getElementById('importString').value.trim();
+            if (!val) return;
+
+            try {
+                // Base64デコードとJSONパース
+                const json = decodeURIComponent(escape(atob(val)));
+                const parsed = JSON.parse(json);
+                
+                if (parsed.categories && Array.isArray(parsed.items)) {
+                    if (confirm('警告: インポートを実行すると、現在クラウドにあるデータはすべて消去され、入力したデータで上書きされます。\nよろしいですか？')) {
+                        window.appData = parsed;
+                        saveDataToCloud();
+                        document.getElementById('importString').value = '';
+                        alert('データの移行が完了しました！');
+                        
+                        // 画面更新
+                        renderCategories();
+                        renderItems();
+                        closeSettingsModal();
+                    }
+                } else {
+                    alert('データの形式が正しくありません。正しい呪文か確認してください。');
+                }
+            } catch (e) {
+                alert('読み込みに失敗しました。呪文が間違っている可能性があります。');
+                console.error(e);
+            }
+        }
+
+        // スタート
+        initApp();
+    </script>
+</body>
+</html>
